@@ -76,6 +76,14 @@ def edit_message(chat_id, message_id, text, reply_markup=None):
         raise
 
 
+def send_chat_action(chat_id, action="typing"):
+    """Shows "typing..." while a slow step (Gemini) runs. Best effort: errors are ignored."""
+    try:
+        call("sendChatAction", chat_id=chat_id, action=action)
+    except TelegramError:
+        pass
+
+
 def answer_callback(callback_query_id, text=None):
     return call("answerCallbackQuery", callback_query_id=callback_query_id, text=text)
 

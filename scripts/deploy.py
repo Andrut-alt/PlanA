@@ -34,6 +34,9 @@ def main():
         # Optional: which modules are on (default "vocab") and the habit a vocab session ticks.
         f"Modules={os.environ.get('MODULES') or 'vocab'}",
         f"PlannerVocabHabit={os.environ.get('PLANNER_VOCAB_HABIT', '')}",
+        # Optional: Gemini fills in translations and examples. Empty key = off.
+        f"GeminiApiKey={os.environ.get('GEMINI_API_KEY', '')}",
+        f"GeminiModel={os.environ.get('GEMINI_MODEL') or 'gemini-3.5-flash-lite'}",
     ]
     run([
         "sam", "deploy",

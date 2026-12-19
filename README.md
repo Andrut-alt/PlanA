@@ -15,7 +15,8 @@ EventBridge Scheduler (Europe/Kyiv) ──► scheduler_handler ──► мод
 | `ephemeral — тимчасовий` | нове слово (роздільник `—`, `–`, `=` або ` - ` з пробілами) |
 | другий рядок: `Lambda gives you ephemeral storage` | фраза, де ти його зустрів: показується на картці, а в зворотному напрямку слово в ній ховається (`____`) |
 | `#song`, `#docs` будь-де | джерело слова |
-| лише `wanderlust` | бот питає переклад, наступне повідомлення — відповідь (`/skip` — пізніше) |
+| лише `wanderlust` | з Gemini: переклад 🤖, транскрипція, частина мови і 2 приклади одразу, кнопка «✏️ Свій переклад»; без Gemini — бот питає переклад (`/skip` — пізніше) |
+| цілий рядок з пісні чи доків | з Gemini: кнопки «➕ слово — переклад» для 3–5 слів, які варто вчити; фраза зберігається як контекст |
 | те саме слово ще раз | оновлює переклад, фразу чи тег, а не створює дубль |
 | `/quiz` | картки на сьогодні в одному повідомленні: «Показати відповідь» → `Знову / Важко / Добре / Легко`; на кнопці видно, через скільки днів слово повернеться |
 | `/words` | статистика і останні слова |
@@ -27,6 +28,13 @@ EventBridge Scheduler (Europe/Kyiv) ──► scheduler_handler ──► мод
 - подвійне натискання кнопки не оцінює картку двічі.
 
 Нагадування: щодня о 19:00 — лише якщо є що повторювати, з кнопкою «▶️ Почати».
+
+### Gemini (необовʼязково)
+Задайте `GEMINI_API_KEY` у `.env` (ключ з aistudio.google.com, вистачає безкоштовного рівня) і передеплойте — `deploy.py` передасть його як параметр SAM з `NoEcho`. Без ключа все працює, просто без автозаповнення.
+- [src/vocab/ai.py](src/vocab/ai.py): REST на `urllib` (без SDK), structured output через `responseJsonSchema`, ключ у заголовку `x-goog-api-key` — у URL і логи він не потрапляє.
+- Ваш власний переклад Gemini ніколи не перезаписує: тоді він лише додає транскрипцію і приклади.
+- Будь-яка помилка Gemini (немає мережі, 429, 404) → бот питає переклад вручну, в логах — причина.
+- Модель — `GEMINI_MODEL` (за замовчуванням `gemini-3.5-flash-lite`, як у PhotoScanBot). Якщо Google прибере модель для нових ключів, відповідь 404 у логах назве заміну.
 
 ## Модулі
 
@@ -57,14 +65,14 @@ EventBridge Scheduler (Europe/Kyiv) ──► scheduler_handler ──► мод
 | `src/modules.py` | базовий клас `Module`, реєстр, події між модулями |
 | `src/db.py` | спільний доступ до DynamoDB і запис `STATE` |
 | `src/dates.py`, `src/texts.py`, `src/telegram.py` | дати (Київ), загальні тексти, Telegram Bot API на `urllib` |
-| `src/vocab/` | `core.py` (розбір вводу, SM-2, вибір карток), `repo.py`, `views.py`, `module.py` |
+| `src/vocab/` | `core.py` (розбір вводу, SM-2, вибір карток), `ai.py` (Gemini), `repo.py`, `views.py`, `module.py` |
 | `src/planner/` | `core.py`, `repo.py`, `views.py`, `module.py` — колишній бот v1 без змін логіки |
 | `template.yaml` | SAM: таблиця, 2 функції, Function URL, розклади |
 | `scripts/` | превʼю текстів, тест токена, деплой, налаштування webhook |
 
 ## Безпека (репозиторій публічний)
 
-- Секрети (`BOT_TOKEN`, `WEBHOOK_SECRET`, `OWNER_CHAT_ID`) — лише параметри SAM з `NoEcho` і локальний `.env`.
+- Секрети (`BOT_TOKEN`, `WEBHOOK_SECRET`, `OWNER_CHAT_ID`, `GEMINI_API_KEY`) — лише параметри SAM з `NoEcho` і локальний `.env`.
 - `samconfig.toml` після `sam deploy --guided` містить ці параметри відкритим текстом — він у `.gitignore`, не комітьте його.
 - Особистий `plan.json` і бекапи `/export` теж у `.gitignore`. У репо лише `plan.example.json`.
 - Webhook без правильного заголовка `X-Telegram-Bot-Api-Secret-Token` отримує 403. Оновлення не від власника ігноруються.
@@ -80,7 +88,7 @@ EventBridge Scheduler (Europe/Kyiv) ──► scheduler_handler ──► мод
    ```bash
    python -c "import secrets; print(secrets.token_urlsafe(48))"
    ```
-5. Скопіюйте `.env.example` → `.env` і заповніть. `MODULES` і `PLANNER_VOCAB_HABIT` — необовʼязкові.
+5. Скопіюйте `.env.example` → `.env` і заповніть. `MODULES`, `PLANNER_VOCAB_HABIT`, `GEMINI_API_KEY`, `GEMINI_MODEL` — необовʼязкові.
 
 ### 1. Локальна перевірка
 ```bash

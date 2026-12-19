@@ -7,6 +7,8 @@ Callback data (all well under Telegram's 64 bytes):
     v:s:<id>:<f|r>                    show the answer
     v:g:<id>:<f|r>:<grade>:<seen>     answer; <seen> guards against double taps
     v:d:<id>                          delete the word
+    v:e:<id>                          type your own translation (replaces Gemini's)
+    v:a:<index>                       add a word Gemini picked from a line
 """
 
 from html import escape
@@ -19,7 +21,8 @@ HELP = (
     "Просто надішли слово і переклад:\n"
     "<code>ephemeral — тимчасовий</code>\n"
     "Другим рядком можна додати фразу, де ти його зустрів, а #тегом — джерело (#song, #docs).\n"
-    "Можна надіслати лише слово, і я спитаю переклад.\n\n"
+    "Можна надіслати лише слово: переклад, транскрипцію і приклади підкаже Gemini "
+    "(або я спитаю переклад, якщо Gemini не підключено). А цілий рядок з пісні — і я запропоную слова з нього.\n\n"
     "/quiz — повторити картки\n"
     "/words — мої слова і статистика\n"
     "/del &lt;слово&gt; — видалити слово"
@@ -31,6 +34,9 @@ FORMAT_HINT = (
     "<code>слово — переклад</code>\n"
     "а речення — другим рядком."
 )
+
+AI_FAILED = "🤖 Gemini зараз не відповідає."
+NO_CANDIDATES = "Не знайшов тут слів, які варто вчити 🤷 Можеш надіслати конкретне слово."
 
 GRADE_LABELS = {core.AGAIN: "😵 Знову", core.HARD: "😓 Важко", core.GOOD: "🙂 Добре", core.EASY: "😎 Легко"}
 FLAGS = {"f": "🇬🇧", "r": "🇺🇦"}
@@ -54,21 +60,58 @@ def _source(word):
     return f" #{escape(word['source'])}" if word.get("source") else ""
 
 
+def _word_line(word):
+    """<b>word</b> [trænˈskrɪpʃn] · ім."""
+    line = f"<b>{escape(word['word'])}</b>"
+    if word.get("transcription"):
+        line += f" [{escape(word['transcription'])}]"
+    if word.get("part_of_speech"):
+        line += f" · <i>{escape(word['part_of_speech'])}</i>"
+    return line
+
+
+def _translation(word):
+    mark = " 🤖" if word.get("ai_translation") else ""
+    return f"{escape(word['translation'])}{mark}"
+
+
 # ---------- adding ----------
 
 def added_view(word, updated=False):
     head = "✏️ Оновив" if updated else "✅ Записав"
-    lines = [f"{head}: <b>{escape(word['word'])}</b> — {escape(word['translation'])}{_source(word)}"]
+    lines = [f"{head}: {_word_line(word)}{_source(word)}", f"🇺🇦 {_translation(word)}"]
     if word.get("context"):
-        lines.append(f"<i>{_highlight(word['context'], word['word'])}</i>")
-    keyboard = {"inline_keyboard": [[{"text": "🗑 Видалити", "callback_data": f"v:d:{word['id']}"}]]}
-    return "\n".join(lines), keyboard
+        lines.append(f"\n<i>{_highlight(word['context'], word['word'])}</i>")
+    examples = word.get("examples") or []
+    if examples:
+        lines.append("")
+        lines += [f"• {_highlight(e, word['word'])}" for e in examples]
+    row = []
+    if word.get("ai_translation"):
+        row.append({"text": "✏️ Свій переклад", "callback_data": f"v:e:{word['id']}"})
+    row.append({"text": "🗑 Видалити", "callback_data": f"v:d:{word['id']}"})
+    return "\n".join(lines), {"inline_keyboard": [row]}
 
 
-def ask_translation_view(word):
+def ask_translation_view(word, ai_failed=False):
     text = f"📝 Записав <b>{escape(word['word'])}</b>. Який переклад?\n(або /skip, щоб додати пізніше)"
+    if ai_failed:
+        text = AI_FAILED + "\n" + text
     keyboard = {"inline_keyboard": [[{"text": "🗑 Не треба", "callback_data": f"v:d:{word['id']}"}]]}
     return text, keyboard
+
+
+def own_translation_prompt(word):
+    return f"✏️ Надішли свій переклад для <b>{escape(word['word'])}</b>"
+
+
+def candidates_view(items):
+    text = "🤖 Що з цього варто вивчити? Тисни, щоб додати:"
+    rows = [
+        [{"text": f"➕ {item['word']} — {item['translation']}"[:60], "callback_data": f"v:a:{i}"}]
+        for i, item in enumerate(items)
+    ]
+    return text, {"inline_keyboard": rows}
 
 
 def deleted_view(word_text):
@@ -87,6 +130,8 @@ def card_front(word, direction, left):
     else:
         lines.append(f"{FLAGS['r']} <b>{escape(word['translation'])}</b>")
         blanked = core.cloze(word.get("context"), word["word"])
+        for example in word.get("examples") or []:
+            blanked = blanked or core.cloze(example, word["word"])
         if blanked:
             lines.append(f"<i>{escape(blanked)}</i>")
     keyboard = {"inline_keyboard": [[{"text": "👀 Показати відповідь", "callback_data": f"v:s:{word['id']}:{direction}"}]]}
@@ -96,10 +141,12 @@ def card_front(word, direction, left):
 def card_back(word, direction, left):
     """The answer side with the four grade buttons (each shows when the card comes back)."""
     lines = [f"<i>{_plural_cards(left)} на сьогодні</i>", ""]
-    lines.append(f"{FLAGS['f']} <b>{escape(word['word'])}</b>{_source(word)}")
-    lines.append(f"{FLAGS['r']} {escape(word['translation'])}")
+    lines.append(f"{FLAGS['f']} {_word_line(word)}{_source(word)}")
+    lines.append(f"{FLAGS['r']} {_translation(word)}")
     if word.get("context"):
         lines.append(f"\n<i>{_highlight(word['context'], word['word'])}</i>")
+    elif word.get("examples"):
+        lines.append(f"\n• {_highlight(word['examples'][0], word['word'])}")
 
     card = word[direction]
     intervals = core.next_intervals(card)

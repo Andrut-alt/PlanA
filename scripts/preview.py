@@ -27,12 +27,19 @@ def vocab_screens(today):
     ]):
         entry = vcore.parse_entry(text)
         words.append({"id": f"w{i}", **entry, "created": core.key(today), "f": vcore.new_card(today), "r": None})
+    words[1].update(transcription="ˈwɒndəlʌst", part_of_speech="ім.", ai_translation=True,
+                    examples=["Her wanderlust took her to Asia.", "I have a bad case of wanderlust."])
     eph = vcore.apply_review(words[0], "f", vcore.GOOD, today - timedelta(days=1), 0)
     eph["f"]["due"] = core.key(today)
     st = vcore.stats(words, today)
     return {
         "vocab: added": vviews.added_view(words[0]),
-        "vocab: ask translation": vviews.ask_translation_view(words[3]),
+        "vocab: added by Gemini": vviews.added_view(words[1]),
+        "vocab: ask translation (Gemini failed)": vviews.ask_translation_view(words[3], ai_failed=True),
+        "vocab: words from a line": vviews.candidates_view([
+            {"word": "wander", "translation": "блукати"}, {"word": "restless", "translation": "неспокійний"},
+        ]),
+        "vocab: card back (Gemini word)": vviews.card_back(words[1], "f", 2),
         "vocab: card front (en -> ua)": vviews.card_front(words[0], "f", 3),
         "vocab: card back": vviews.card_back(words[0], "f", 3),
         "vocab: card front (ua -> en, cloze)": vviews.card_front(eph, "r", 2),

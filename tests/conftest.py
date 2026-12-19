@@ -70,6 +70,7 @@ class FakeStore:
 class FakeTelegram:
     def __init__(self):
         self.sent, self.edited, self.answered, self.documents = [], [], [], []
+        self.answer_texts, self.actions = [], []
         self.files = {}
 
     def send_message(self, chat_id, text, reply_markup=None):
@@ -80,6 +81,10 @@ class FakeTelegram:
 
     def answer_callback(self, cq_id, text=None):
         self.answered.append(cq_id)
+        self.answer_texts.append(text)
+
+    def send_chat_action(self, chat_id, action="typing"):
+        self.actions.append(action)
 
     def send_document(self, chat_id, filename, content, caption=None):
         self.documents.append((filename, content))
@@ -100,6 +105,7 @@ def make_env(monkeypatch):
         monkeypatch.setenv("WEBHOOK_SECRET", SECRET)
         monkeypatch.setenv("OWNER_CHAT_ID", str(OWNER))
         monkeypatch.setenv("MODULES", modules_env)
+        monkeypatch.delenv("GEMINI_API_KEY", raising=False)  # Gemini off unless a test turns it on
         store, tg = FakeStore(), FakeTelegram()
         monkeypatch.setattr(db, "get_state", store.get_state)
         monkeypatch.setattr(db, "set_state", store.set_state)
@@ -107,7 +113,7 @@ def make_env(monkeypatch):
             monkeypatch.setattr(planner_repo, name, getattr(store, name))
         for name in ("list_words", "get_word", "put_word", "delete_word"):
             monkeypatch.setattr(vocab_repo, name, getattr(store, name))
-        for name in ("send_message", "edit_message", "answer_callback", "send_document", "get_file"):
+        for name in ("send_message", "edit_message", "answer_callback", "send_document", "get_file", "send_chat_action"):
             monkeypatch.setattr(telegram, name, getattr(tg, name))
         monkeypatch.setattr(planner_core, "today_kyiv", lambda now=None: TODAY)
         monkeypatch.setattr(dates, "today_kyiv", lambda now=None: TODAY)

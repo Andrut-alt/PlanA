@@ -1,16 +1,21 @@
 """Vocab module: save words from anywhere, review them as flashcards, daily reminder.
 
 - Any plain text is a new word ("word — translation", context on the next line, #source).
-- A word without a translation: the bot asks for it, the next message is the answer.
+- With Gemini (GEMINI_API_KEY): a word alone gets a translation, transcription and
+  examples automatically; a whole line (a song, docs) gets "words worth learning"
+  buttons. Without Gemini, or when it fails, the bot asks for the translation and
+  the next message is the answer.
 - /quiz: one message that flips between question and answer; grades schedule the
   next review (vocab/core.py). When the queue is empty, "vocab.session_done" is
   emitted for other modules (the planner can tick an "English" habit).
 - Job "reminder": one message a day, only when something is due.
 
 State fields (shared STATE record): vocab_pending (word id waiting for a
-translation), vocab_day + vocab_reviewed (answers given today).
+translation), vocab_day + vocab_reviewed (answers given today),
+vocab_candidates (the last "words worth learning" offer).
 """
 
+import logging
 import secrets
 import time
 
@@ -18,7 +23,9 @@ import dates
 import db
 import modules
 import telegram
-from vocab import core, repo, views
+from vocab import ai, core, repo, views
+
+logger = logging.getLogger()
 
 
 def _new_id():
@@ -39,6 +46,8 @@ def add_or_update(chat_id, entry):
         for field in ("translation", "context", "source"):
             if entry[field]:
                 word[field] = entry[field]
+        if entry["translation"]:
+            word["ai_translation"] = False
         repo.put_word(chat_id, word)
         return word, True
 
@@ -54,13 +63,89 @@ def add_or_update(chat_id, entry):
     return word, False
 
 
-def _reply_saved(chat_id, word, updated):
+def _needs_ai(word):
+    return not word.get("translation") or not word.get("transcription")
+
+
+def enrich(chat_id, word):
+    """Let Gemini fill in what is missing: translation (if none), transcription, part of speech, examples.
+
+    The user's own translation is never replaced. Returns (word, ok); on any
+    Gemini problem the word is returned unchanged and ok is False.
+    """
+    if not ai.enabled() or not _needs_ai(word):
+        return word, False
+    telegram.send_chat_action(chat_id)
+    try:
+        info = ai.describe_word(word["word"], word.get("context", ""), word.get("translation", ""))
+    except ai.AiError as e:
+        logger.warning("Gemini could not describe a word: %s", e)
+        return word, False
+    word = dict(word)
+    if not word.get("translation"):
+        word["translation"] = info["translation"]
+        word["ai_translation"] = True
+    for field in ("transcription", "part_of_speech", "examples"):
+        if info[field] and not word.get(field):
+            word[field] = info[field]
+    repo.put_word(chat_id, word)
+    return word, True
+
+
+def _reply_saved(chat_id, word, updated, ai_failed=False):
     if word.get("translation"):
         db.set_state(chat_id, vocab_pending=None)
         telegram.send_message(chat_id, *views.added_view(word, updated))
     else:
         db.set_state(chat_id, vocab_pending=word["id"])
-        telegram.send_message(chat_id, *views.ask_translation_view(word))
+        telegram.send_message(chat_id, *views.ask_translation_view(word, ai_failed))
+
+
+def offer_candidates(chat_id, entry):
+    """A whole line was sent: ask Gemini which words in it are worth learning and offer them as buttons."""
+    line = " ".join(x for x in (entry["word"], entry["context"]) if x)[: core.MAX_CONTEXT]
+    telegram.send_chat_action(chat_id)
+    try:
+        items = ai.pick_words(line)
+    except ai.AiError as e:
+        logger.warning("Gemini could not pick words: %s", e)
+        telegram.send_message(chat_id, views.AI_FAILED + "\n\n" + views.FORMAT_HINT)
+        return
+    if not items:
+        telegram.send_message(chat_id, views.NO_CANDIDATES)
+        return
+    db.set_state(chat_id, vocab_candidates={"context": line, "source": entry["source"], "items": items})
+    telegram.send_message(chat_id, *views.candidates_view(items))
+
+
+def add_candidate(chat_id, cq, index):
+    offer = db.get_state(chat_id).get("vocab_candidates") or {}
+    items = offer.get("items") or []
+    if not 0 <= index < len(items):
+        telegram.answer_callback(cq["id"], "Ці варіанти вже застаріли")
+        return
+    item = items[index]
+    if core.find_word(repo.list_words(chat_id), item["word"]):
+        telegram.answer_callback(cq["id"], f"«{item['word']}» уже є в словнику")
+        return
+    entry = {"word": item["word"], "translation": item["translation"],
+             "context": offer.get("context", ""), "source": offer.get("source", "")}
+    word, _ = add_or_update(chat_id, entry)
+    word["ai_translation"] = True
+    repo.put_word(chat_id, word)
+    telegram.answer_callback(cq["id"], f"Додав: {item['word']}")
+    word, _ = enrich(chat_id, word)
+    telegram.send_message(chat_id, *views.added_view(word))
+
+
+def ask_own_translation(chat_id, cq, word_id):
+    word = repo.get_word(chat_id, word_id)
+    if not word:
+        telegram.answer_callback(cq["id"], "Цього слова вже немає")
+        return
+    db.set_state(chat_id, vocab_pending=word_id)
+    telegram.answer_callback(cq["id"])
+    telegram.send_message(chat_id, views.own_translation_prompt(word))
 
 
 # ---------- review ----------
@@ -195,8 +280,10 @@ class VocabModule(modules.Module):
             db.set_state(chat_id, vocab_pending=None)
             return False
         word["translation"] = text.strip()[: core.MAX_TRANSLATION]
+        word["ai_translation"] = False
         repo.put_word(chat_id, word)
         db.set_state(chat_id, vocab_pending=None)
+        word, _ = enrich(chat_id, word)  # transcription and examples, if still missing
         telegram.send_message(chat_id, *views.added_view(word))
         return True
 
@@ -205,10 +292,14 @@ class VocabModule(modules.Module):
         if entry is None:
             return False
         if not entry["translation"] and core.looks_like_sentence(entry["word"]):
-            telegram.send_message(chat_id, views.FORMAT_HINT)
+            if ai.enabled():
+                offer_candidates(chat_id, entry)
+            else:
+                telegram.send_message(chat_id, views.FORMAT_HINT)
             return True
         word, updated = add_or_update(chat_id, entry)
-        _reply_saved(chat_id, word, updated)
+        word, ok = enrich(chat_id, word)
+        _reply_saved(chat_id, word, updated, ai_failed=ai.enabled() and not ok)
         return True
 
     def handle_callback(self, chat_id, cq):
@@ -225,6 +316,10 @@ class VocabModule(modules.Module):
                 grade_card(chat_id, cq, parts[2], parts[3], int(parts[4]), int(parts[5]))
             elif action == "d":
                 self._delete(chat_id, cq, parts[2], message_id)
+            elif action == "e":
+                ask_own_translation(chat_id, cq, parts[2])
+            elif action == "a":
+                add_candidate(chat_id, cq, int(parts[2]))
             else:
                 raise ValueError
         except (IndexError, ValueError):

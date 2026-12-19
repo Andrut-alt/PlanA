@@ -25,6 +25,15 @@ Parameters:
     Default: vocab
     AllowedPattern: "^[a-z, ]+$"
     Description: Feature modules to switch on, comma separated (vocab, planner)
+  GeminiApiKey:
+    Type: String
+    NoEcho: true
+    Default: ""
+    Description: Optional Gemini API key (aistudio.google.com) - fills in translations and examples for new words
+  GeminiModel:
+    Type: String
+    Default: gemini-3.5-flash-lite
+    Description: Gemini model for the vocab module (src/vocab/ai.py)
   PlannerVocabHabit:
     Type: String
     Default: ""
@@ -74,6 +83,8 @@ Resources:
       Environment:
         Variables:
           WEBHOOK_SECRET: !Ref WebhookSecret
+          GEMINI_API_KEY: !Ref GeminiApiKey
+          GEMINI_MODEL: !Ref GeminiModel
       Policies:
         - DynamoDBCrudPolicy:
             TableName: !Ref Table
