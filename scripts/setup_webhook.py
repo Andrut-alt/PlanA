@@ -1,5 +1,8 @@
 """Point Telegram at the deployed Function URL and register the command menu.
 
+The menu is built from the modules in MODULES (.env), so run it again after
+changing MODULES.
+
     python scripts/setup_webhook.py <FunctionUrl>
 
 The webhook is set on <FunctionUrl>/webhook (other paths return 404).
@@ -18,17 +21,12 @@ import os  # noqa: E402
 
 import telegram  # noqa: E402
 
-COMMANDS = [
-    ("today", "План на сьогодні"),
-    ("yesterday", "Відмітити вчорашнє"),
-    ("week", "Підсумок тижня"),
-    ("streak", "Серія і карта активності"),
-    ("goals", "Цілі і прогрес"),
-    ("add", "Додати задачу: /add tomorrow Назва"),
-    ("import", "Завантажити plan.json"),
-    ("export", "Бекап даних"),
-    ("start", "Довідка"),
-]
+import modules  # noqa: E402
+
+
+def commands():
+    """The menu follows MODULES from .env: only commands of modules that are on."""
+    return modules.menu() + [("export", "Бекап даних"), ("start", "Довідка")]
 
 
 def main():
@@ -44,7 +42,7 @@ def main():
         allowed_updates=["message", "callback_query"],
         drop_pending_updates=True,
     )
-    telegram.call("setMyCommands", commands=[{"command": c, "description": d} for c, d in COMMANDS])
+    telegram.call("setMyCommands", commands=[{"command": c, "description": d} for c, d in commands()])
     info = telegram.call("getWebhookInfo")
     print("Webhook set:", info.get("url"))
     print("Pending updates:", info.get("pending_update_count"), "| last error:", info.get("last_error_message"))

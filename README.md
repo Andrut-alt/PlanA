@@ -1,29 +1,66 @@
 # PlanA
 
-Особистий Telegram-бот для щоденних звичок, задач плану, цілей і серії днів з правилом «ніколи двічі».
-AWS Lambda + DynamoDB + EventBridge Scheduler, Python 3.12, без бот-фреймворків. Повна специфікація — [SPEC.md](SPEC.md).
+Особистий Telegram-бот, зібраний з модулів. Зараз головний модуль — **словник**: зберігаєш слова, які зустрів (пісні, документація, фільми), і повторюєш їх флеш-картками з інтервальним повторенням. Модуль **планувальника** (звички, задачі, цілі, серія днів) лишився в коді і вмикається одним параметром.
+AWS Lambda + DynamoDB + EventBridge Scheduler, Python 3.12, без бот-фреймворків. Специфікація планувальника — [SPEC.md](SPEC.md).
 
 ```
-Telegram ──POST /webhook──► Lambda Function URL ──► webhook_handler ──► DynamoDB
-EventBridge Scheduler (Europe/Kyiv) ──► scheduler_handler ──► Telegram
+Telegram ──POST /webhook──► Lambda Function URL ──► webhook_handler ──► модулі ──► DynamoDB
+EventBridge Scheduler (Europe/Kyiv) ──► scheduler_handler ──► модулі ──► Telegram
 ```
 
-`webhook_handler` маршрутизує за шляхом: `POST /webhook` — оновлення Telegram, `/api/*` зарезервовано під API Mini App (версія 2) і поки віддає 404, як і будь-який інший шлях.
-Дії «відмітити пункт», «зберегти нотатку», «стан дня» живуть у `repo.py` / `core.py` (`repo.toggle_item`, `repo.save_pending_note`, `core.day_state`), щоб API версії 2 викликало ті самі функції.
+## Словник: як користуватися
+
+| Що надіслати | Що станеться |
+|---|---|
+| `ephemeral — тимчасовий` | нове слово (роздільник `—`, `–`, `=` або ` - ` з пробілами) |
+| другий рядок: `Lambda gives you ephemeral storage` | фраза, де ти його зустрів: показується на картці, а в зворотному напрямку слово в ній ховається (`____`) |
+| `#song`, `#docs` будь-де | джерело слова |
+| лише `wanderlust` | бот питає переклад, наступне повідомлення — відповідь (`/skip` — пізніше) |
+| те саме слово ще раз | оновлює переклад, фразу чи тег, а не створює дубль |
+| `/quiz` | картки на сьогодні в одному повідомленні: «Показати відповідь» → `Знову / Важко / Добре / Легко`; на кнопці видно, через скільки днів слово повернеться |
+| `/words` | статистика і останні слова |
+| `/del слово` або 🗑 під словом | видалити |
+
+Як працюють картки ([src/vocab/core.py](src/vocab/core.py)):
+- кожне слово має картку 🇬🇧→🇺🇦; картка 🇺🇦→🇬🇧 відкривається наступного дня після першої відповіді «Добре», щоб нове слово не питали в обидва боки одного дня;
+- інтервали — спрощений SM-2 у цілих днях: 1 → 3 → 8 → 20 → … (до 365); «Знову» повертає картку в кінець сьогоднішньої черги;
+- подвійне натискання кнопки не оцінює картку двічі.
+
+Нагадування: щодня о 19:00 — лише якщо є що повторювати, з кнопкою «▶️ Почати».
+
+## Модулі
+
+Бот — це оболонка (`webhook_handler`, `scheduler_handler`) навколо модулів. Які модулі ввімкнено, задає параметр `Modules` (змінна `MODULES`): `vocab` (за замовчуванням), `vocab,planner`, `planner`.
+
+| Модуль | Що робить | Дані в DynamoDB |
+|---|---|---|
+| `vocab` | словник і картки, нагадування | `WORD#<id>` |
+| `planner` | звички, задачі, цілі, серія, нотатка дня | `HABIT#`, `TASK#`, `GOAL#`, `MIN#`, `DAY#` |
+
+Обидва модулі живуть в одній таблиці, тому вимкнути модуль — не те саме, що видалити: дані лишаються і повертаються, коли модуль знову ввімкнено.
+
+**Разом:** якщо ввімкнено обидва і задано `PlannerVocabHabit` (id звички з `plan.json`, напр. «15 хв англійської»), завершена сесія `/quiz` сама відмічає цю звичку на сьогодні.
+
+**Як додати новий модуль** (детальніше — у docstring [src/modules.py](src/modules.py)):
+1. Пакет `src/<name>/` з `module.py`, де `MODULE = <клас>(modules.Module)`: `commands`, `callback_prefix`, `jobs`, `help`, обробники тексту/файлів, `export`, `on_event`.
+2. Рядок у `modules.AVAILABLE`.
+3. Розклад у `template.yaml` з `{"kind": "<name>.<job>"}`, якщо потрібні нагадування.
+
+Оболонку чіпати не треба: команди, меню команд, `/start`, `/export` і розклади збираються з модулів.
 
 ## Структура
 
 | Файл | Що робить |
 |---|---|
-| `src/core.py` | чиста логіка: дати, серія, прострочені задачі, карта активності, прогрес цілей, валідація імпорту |
-| `src/views.py` | тексти повідомлень і inline-клавіатури |
-| `src/telegram.py` | Telegram Bot API на `urllib` |
-| `src/repo.py` | DynamoDB (одна таблиця, `PK = USER#<chat_id>`) |
-| `src/webhook_handler.py` | команди, кнопки, імпорт файлу, нотатки |
-| `src/scheduler_handler.py` | нагадування: morning / evening / late / weekly |
-| `template.yaml` | SAM: таблиця, 2 функції, Function URL, 4 розклади |
-| `plan.example.json` | приклад плану для `/import` |
-| `scripts/` | локальні утиліти: превʼю текстів, тест токена, налаштування webhook |
+| `src/webhook_handler.py` | безпека, розбір оновлень, маршрутизація до модулів; `/start`, `/help`, `/export` |
+| `src/scheduler_handler.py` | запускає job модуля за `{"kind": "<module>.<job>"}` |
+| `src/modules.py` | базовий клас `Module`, реєстр, події між модулями |
+| `src/db.py` | спільний доступ до DynamoDB і запис `STATE` |
+| `src/dates.py`, `src/texts.py`, `src/telegram.py` | дати (Київ), загальні тексти, Telegram Bot API на `urllib` |
+| `src/vocab/` | `core.py` (розбір вводу, SM-2, вибір карток), `repo.py`, `views.py`, `module.py` |
+| `src/planner/` | `core.py`, `repo.py`, `views.py`, `module.py` — колишній бот v1 без змін логіки |
+| `template.yaml` | SAM: таблиця, 2 функції, Function URL, розклади |
+| `scripts/` | превʼю текстів, тест токена, деплой, налаштування webhook |
 
 ## Безпека (репозиторій публічний)
 
@@ -43,19 +80,19 @@ EventBridge Scheduler (Europe/Kyiv) ──► scheduler_handler ──► Telegr
    ```bash
    python -c "import secrets; print(secrets.token_urlsafe(48))"
    ```
-5. Скопіюйте `.env.example` → `.env` і заповніть (потрібно лише для скриптів).
+5. Скопіюйте `.env.example` → `.env` і заповніть. `MODULES` і `PLANNER_VOCAB_HABIT` — необовʼязкові.
 
 ### 1. Локальна перевірка
 ```bash
 pip install pytest tzdata
 python -m pytest                       # логіка і хендлери з фейками, без AWS
-python scripts/preview.py              # усі тексти бота на plan.example.json
+python scripts/preview.py              # усі тексти бота: картки словника і екрани планувальника
 python scripts/send_hello.py           # бот надсилає вам «hello»
 ```
 
 ### 2. Деплой
 ```bash
-python scripts/deploy.py   # sam build + sam deploy, секрети з .env, samconfig.toml не потрібен
+python scripts/deploy.py   # sam build + sam deploy, секрети і MODULES з .env, samconfig.toml не потрібен
 ```
 Альтернатива — `sam build && sam deploy --guided` (stack name: `planabot`, region: `eu-central-1`).
 
@@ -67,28 +104,32 @@ IAM-користувачу, який деплоїть, потрібні прав
 ```bash
 python scripts/setup_webhook.py https://<id>.lambda-url.eu-central-1.on.aws/
 ```
-Можна передати як `FunctionUrl`, так і `WebhookUrl` — скрипт сам допише `/webhook`. Він викликає `setWebhook` з `secret_token`, реєструє меню команд і показує `getWebhookInfo`.
+Можна передати як `FunctionUrl`, так і `WebhookUrl` — скрипт сам допише `/webhook`. Він викликає `setWebhook` з `secret_token`, реєструє меню команд (лише команди ввімкнених модулів — після зміни `MODULES` запустіть скрипт ще раз) і показує `getWebhookInfo`.
 
 ### 4. Перевірка
 - `/start` у Telegram відповідає.
-- `/import`, потім надіслати свій `plan.json` документом.
-- `/today` — задачі й звички, кнопки перемикаються в тому ж повідомленні.
-- Нагадування: `sam remote invoke SchedulerFunction --stack-name planabot --event '{"kind":"late"}'`
-  (`late` надсилає повідомлення лише якщо вчора пропуск і сьогодні порожньо; `morning` — завжди).
+- Надіслати `ephemeral — тимчасовий`, потім `/quiz`.
+- Нагадування: `sam remote invoke SchedulerFunction --stack-name planabot --event '{"kind":"vocab.reminder"}'`
+  (надсилає повідомлення, лише якщо є картки на сьогодні).
+- Планувальник (якщо ввімкнено): `/import`, потім надіслати свій `plan.json` документом; `/today`.
 - Логи: `sam logs --stack-name planabot -n WebhookFunction --tail`.
+
+### Оновлення з версії 1
+Таблиця та сама, дані планувальника не чіпаються. Після деплою з типовими параметрами планувальник **вимкнено** — щоб лишити його, поставте `MODULES=vocab,planner`. Формат `/export` змінився: тепер `{"version": 2, "vocab": {...}, "planner": {...}}`; `/import` приймає той самий `plan.json`, що й раніше.
 
 ## Нагадування (Europe/Kyiv)
 
-| Коли | Що |
-|---|---|
-| 09:00 щодня | план дня з кнопками |
-| 21:00 щодня | якщо день порожній — мінімум; завжди — питання про нотатку дня (наступне текстове повідомлення збережеться) |
-| 23:00 щодня | 🚨 якщо вчора пропуск і сьогодні порожньо |
-| Нд 20:00 | тижневий звіт + нотатки тижня |
+| Коли | Модуль | Що |
+|---|---|---|
+| 19:00 щодня | vocab | «🔁 N карток чекають», лише якщо є що повторювати |
+| 09:00 щодня | planner | план дня з кнопками |
+| 21:00 щодня | planner | якщо день порожній — мінімум; завжди — питання про нотатку дня |
+| 23:00 щодня | planner | 🚨 якщо вчора пропуск і сьогодні порожньо |
+| Нд 20:00 | planner | тижневий звіт + нотатки тижня |
 
-Час змінюється в `template.yaml` (`ScheduleExpression`).
+Розклади вимкнених модулів спрацьовують, але нічого не надсилають. Час змінюється в `template.yaml` (`ScheduleExpression`).
 
-## Формат `plan.json`
+## Формат `plan.json` (модуль planner)
 
 Див. [plan.example.json](plan.example.json). `id` — до 40 символів `A-Z a-z 0-9 _ -`. `/import` замінює звички, задачі, цілі й мінімуми; історію днів не чіпає. Поле `rewards` у версії 1 ігнорується (знадобиться для магазину нагород у версії 2).
 Сфери: `Інженер`, `Англійська`, `Тіло`, `Розум`, `Життя`. Горизонти: `Грудень`, `3 міс`, `6 міс`, `12 міс`.

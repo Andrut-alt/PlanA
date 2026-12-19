@@ -1,72 +1,21 @@
-"""DynamoDB access. One table, PK = "USER#<chat_id>", SK = record type.
+"""Planner module storage: HABIT#, TASK#, GOAL#, MIN#, DAY# records (+ shared STATE).
 
 There are only hundreds of records, so every request simply loads everything
 with one Query and works with plain Python dicts.
 """
 
-import os
-from decimal import Decimal
+import db
+from db import set_state  # noqa: F401  (planner code calls repo.set_state)
+from planner import core
 
-import boto3
-
-import core
-
-_table = None
-
-
-def table():
-    global _table
-    if _table is None:
-        _table = boto3.resource("dynamodb").Table(os.environ["TABLE_NAME"])
-    return _table
-
-
-def _pk(chat_id):
-    return f"USER#{chat_id}"
-
-
-def _from_dynamo(value):
-    """Decimal -> int/float, recursively."""
-    if isinstance(value, Decimal):
-        return int(value) if value == value.to_integral_value() else float(value)
-    if isinstance(value, list):
-        return [_from_dynamo(v) for v in value]
-    if isinstance(value, dict):
-        return {k: _from_dynamo(v) for k, v in value.items()}
-    return value
-
-
-def _to_dynamo(value):
-    """float -> Decimal, recursively (boto3 rejects floats)."""
-    if isinstance(value, float):
-        return Decimal(str(value))
-    if isinstance(value, list):
-        return [_to_dynamo(v) for v in value]
-    if isinstance(value, dict):
-        return {k: _to_dynamo(v) for k, v in value.items()}
-    return value
-
-
-def _query_all(chat_id, **extra):
-    items = []
-    kwargs = {
-        "KeyConditionExpression": "PK = :pk",
-        "ExpressionAttributeValues": {":pk": _pk(chat_id)},
-        **extra,
-    }
-    while True:
-        resp = table().query(**kwargs)
-        items += resp["Items"]
-        if "LastEvaluatedKey" not in resp:
-            return items
-        kwargs["ExclusiveStartKey"] = resp["LastEvaluatedKey"]
+PLANNER_KINDS = ("HABIT", "TASK", "GOAL", "MIN")
 
 
 def load(chat_id):
     """Everything for one user as plain dicts (shapes are described in core.py)."""
     data = {"habits": [], "tasks": [], "goals": [], "minimums": {}, "days": {}, "state": {}}
-    for raw in _query_all(chat_id):
-        item = _from_dynamo(raw)
+    for raw in db.query_all(chat_id):
+        item = db.from_dynamo(raw)
         sk = item.pop("SK")
         item.pop("PK", None)
         kind, _, ident = sk.partition("#")
@@ -86,16 +35,16 @@ def load(chat_id):
 
 
 def save_day_done(chat_id, day_key, done):
-    table().update_item(
-        Key={"PK": _pk(chat_id), "SK": f"DAY#{day_key}"},
+    db.table().update_item(
+        Key={"PK": db.pk(chat_id), "SK": f"DAY#{day_key}"},
         UpdateExpression="SET done = :d",
         ExpressionAttributeValues={":d": done},
     )
 
 
 def save_note(chat_id, day_key, note):
-    table().update_item(
-        Key={"PK": _pk(chat_id), "SK": f"DAY#{day_key}"},
+    db.table().update_item(
+        Key={"PK": db.pk(chat_id), "SK": f"DAY#{day_key}"},
         UpdateExpression="SET note = :n",
         ExpressionAttributeValues={":n": note},
     )
@@ -124,39 +73,28 @@ def save_pending_note(chat_id, text):
     return day_key
 
 
-def set_state(chat_id, **fields):
-    names = {f"#{k}": k for k in fields}
-    values = {f":{k}": v for k, v in fields.items()}
-    table().update_item(
-        Key={"PK": _pk(chat_id), "SK": "STATE"},
-        UpdateExpression="SET " + ", ".join(f"#{k} = :{k}" for k in fields),
-        ExpressionAttributeNames=names,
-        ExpressionAttributeValues=values,
-    )
-
-
 def add_task(chat_id, task):
     fields = {k: v for k, v in task.items() if k != "id"}
-    table().put_item(Item=_to_dynamo({"PK": _pk(chat_id), "SK": f"TASK#{task['id']}", **fields}))
+    db.table().put_item(Item=db.to_dynamo({"PK": db.pk(chat_id), "SK": f"TASK#{task['id']}", **fields}))
 
 
 def replace_plan(chat_id, plan):
     """Replace habits/tasks/goals/minimums. DAY# and STATE records stay untouched."""
-    pk = _pk(chat_id)
+    pk = db.pk(chat_id)
     new_items = []
     for prefix, items in (("HABIT", plan["habits"]), ("TASK", plan["tasks"]), ("GOAL", plan["goals"])):
         for item in items:
             fields = {k: v for k, v in item.items() if k != "id"}
-            new_items.append(_to_dynamo({"PK": pk, "SK": f"{prefix}#{item['id']}", **fields}))
+            new_items.append(db.to_dynamo({"PK": pk, "SK": f"{prefix}#{item['id']}", **fields}))
     for day_key, text in plan["minimums"].items():
         new_items.append({"PK": pk, "SK": f"MIN#{day_key}", "text": text})
     new_sks = {item["SK"] for item in new_items}
 
-    old_keys = _query_all(chat_id, ProjectionExpression="PK, SK")
-    with table().batch_writer() as batch:
+    old_keys = db.query_all(chat_id, ProjectionExpression="PK, SK")
+    with db.table().batch_writer() as batch:
         # Delete only records that are not overwritten: a batch must not touch one key twice.
         for k in old_keys:
-            if k["SK"].split("#", 1)[0] in ("HABIT", "TASK", "GOAL", "MIN") and k["SK"] not in new_sks:
+            if k["SK"].split("#", 1)[0] in PLANNER_KINDS and k["SK"] not in new_sks:
                 batch.delete_item(Key={"PK": k["PK"], "SK": k["SK"]})
         for item in new_items:
             batch.put_item(Item=item)

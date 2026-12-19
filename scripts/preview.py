@@ -1,8 +1,8 @@
-"""Print every bot message for a plan file, without AWS or Telegram.
+"""Print every bot message, without AWS or Telegram: vocab cards and planner screens.
 
     python scripts/preview.py [plan.json] [YYYY-MM-DD]
 
-Some fake history is generated so streaks and the heatmap are not empty.
+Some fake history is generated so streaks, the heatmap and the word list are not empty.
 """
 
 import json
@@ -11,8 +11,35 @@ from datetime import timedelta
 
 import _env  # noqa: F401  (puts src/ on sys.path)
 
-import core
-import views
+import texts
+from planner import core, views
+from vocab import core as vcore
+from vocab import views as vviews
+
+
+def vocab_screens(today):
+    words = []
+    for i, text in enumerate([
+        "ephemeral — тимчасовий #docs\nLambda gives you ephemeral storage in /tmp",
+        "wanderlust — жага мандрів #song",
+        "give up — здаватися\nNever gonna give up",
+        "serendipity",
+    ]):
+        entry = vcore.parse_entry(text)
+        words.append({"id": f"w{i}", **entry, "created": core.key(today), "f": vcore.new_card(today), "r": None})
+    eph = vcore.apply_review(words[0], "f", vcore.GOOD, today - timedelta(days=1), 0)
+    eph["f"]["due"] = core.key(today)
+    st = vcore.stats(words, today)
+    return {
+        "vocab: added": vviews.added_view(words[0]),
+        "vocab: ask translation": vviews.ask_translation_view(words[3]),
+        "vocab: card front (en -> ua)": vviews.card_front(words[0], "f", 3),
+        "vocab: card back": vviews.card_back(words[0], "f", 3),
+        "vocab: card front (ua -> en, cloze)": vviews.card_front(eph, "r", 2),
+        "vocab: done": vviews.done_view(5, st),
+        "vocab: reminder": vviews.reminder_view(st),
+        "vocab: /words": vviews.words_view(words, st),
+    }
 
 
 def main():
@@ -39,7 +66,8 @@ def main():
     data = {**plan, "days": days, "state": {}}
     yesterday = today - timedelta(days=1)
     screens = {
-        "/start": views.start_view(),
+        "/start": (texts.help_text(), None),
+        **vocab_screens(today),
         "/today": views.day_view(data, today, today),
         "/yesterday": views.day_view(data, yesterday, today),
         "/week": views.week_view(data, today),

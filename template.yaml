@@ -1,6 +1,6 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
-Description: PlanA Telegram bot - habits, tasks, goals and streaks
+Description: PlanA Telegram bot - vocabulary flashcards (+ optional planner module)
 
 # Secrets are passed as parameters at deploy time and are never stored in git.
 # NOTE: `sam deploy --guided` saves them into samconfig.toml - that file is in .gitignore.
@@ -20,6 +20,15 @@ Parameters:
     NoEcho: true
     AllowedPattern: "^-?[0-9]+$"
     Description: Your Telegram chat id - the only user the bot talks to
+  Modules:
+    Type: String
+    Default: vocab
+    AllowedPattern: "^[a-z, ]+$"
+    Description: Feature modules to switch on, comma separated (vocab, planner)
+  PlannerVocabHabit:
+    Type: String
+    Default: ""
+    Description: Optional habit id from plan.json that a finished vocab session ticks (needs the planner module)
 
 Globals:
   Function:
@@ -33,6 +42,8 @@ Globals:
         TABLE_NAME: !Ref Table
         BOT_TOKEN: !Ref BotToken
         OWNER_CHAT_ID: !Ref OwnerChatId
+        MODULES: !Ref Modules
+        PLANNER_VOCAB_HABIT: !Ref PlannerVocabHabit
 
 Resources:
   Table:
@@ -83,31 +94,38 @@ Resources:
       Policies:
         - DynamoDBCrudPolicy:
             TableName: !Ref Table
+      # {"kind": "<module>.<job>"}. Jobs of modules that are off do nothing.
       Events:
+        VocabReminder:
+          Type: ScheduleV2
+          Properties:
+            ScheduleExpression: cron(0 19 * * ? *)
+            ScheduleExpressionTimezone: Europe/Kyiv
+            Input: '{"kind": "vocab.reminder"}'
         Morning:
           Type: ScheduleV2
           Properties:
             ScheduleExpression: cron(0 9 * * ? *)
             ScheduleExpressionTimezone: Europe/Kyiv
-            Input: '{"kind": "morning"}'
+            Input: '{"kind": "planner.morning"}'
         Evening:
           Type: ScheduleV2
           Properties:
             ScheduleExpression: cron(0 21 * * ? *)
             ScheduleExpressionTimezone: Europe/Kyiv
-            Input: '{"kind": "evening"}'
+            Input: '{"kind": "planner.evening"}'
         Late:
           Type: ScheduleV2
           Properties:
             ScheduleExpression: cron(0 23 * * ? *)
             ScheduleExpressionTimezone: Europe/Kyiv
-            Input: '{"kind": "late"}'
+            Input: '{"kind": "planner.late"}'
         Weekly:
           Type: ScheduleV2
           Properties:
             ScheduleExpression: cron(0 20 ? * SUN *)
             ScheduleExpressionTimezone: Europe/Kyiv
-            Input: '{"kind": "weekly"}'
+            Input: '{"kind": "planner.weekly"}'
 
   SchedulerLogs:
     Type: AWS::Logs::LogGroup
@@ -117,7 +135,7 @@ Resources:
 
 Outputs:
   FunctionUrl:
-    Description: Base Function URL (/webhook for Telegram, /api/* reserved for the v2 Mini App)
+    Description: Base Function URL (/webhook for Telegram, /api/* reserved for a future Mini App)
     Value: !GetAtt WebhookFunctionUrl.FunctionUrl
   WebhookUrl:
     Description: URL for Telegram setWebhook

@@ -2,8 +2,8 @@ from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
-import core
-from core import START_DATE
+from planner import core
+from planner.core import START_DATE
 
 D = timedelta(days=1)
 

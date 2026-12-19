@@ -31,6 +31,9 @@ def main():
         f"BotToken={os.environ['BOT_TOKEN']}",
         f"WebhookSecret={os.environ['WEBHOOK_SECRET']}",
         f"OwnerChatId={os.environ['OWNER_CHAT_ID']}",
+        # Optional: which modules are on (default "vocab") and the habit a vocab session ticks.
+        f"Modules={os.environ.get('MODULES') or 'vocab'}",
+        f"PlannerVocabHabit={os.environ.get('PLANNER_VOCAB_HABIT', '')}",
     ]
     run([
         "sam", "deploy",

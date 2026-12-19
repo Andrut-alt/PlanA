@@ -1,26 +1,14 @@
-"""Handler tests with in-memory fakes for repo and telegram (no AWS, no network)."""
+"""Planner module through the real webhook / scheduler handlers, with in-memory fakes."""
 
-import copy
 import json
-import sys
-import types
-from datetime import date
 
 import pytest
 
-# boto3 is only available inside Lambda; repo.py imports it at module level.
-sys.modules.setdefault("boto3", types.ModuleType("boto3"))
-
-import core  # noqa: E402
-import repo  # noqa: E402
-import scheduler_handler  # noqa: E402
-import telegram  # noqa: E402
-import views  # noqa: E402
-import webhook_handler  # noqa: E402
-
-OWNER = 111
-SECRET = "s" * 40
-TODAY = date(2026, 11, 26)
+import scheduler_handler
+import texts
+import webhook_handler
+from conftest import call, http_event, msg, tap
+from planner import repo, views
 
 PLAN = {
     "habits": [{"id": "h1", "title": "Зарядка"}],
@@ -34,93 +22,9 @@ PLAN = {
 }
 
 
-class FakeRepo:
-    def __init__(self):
-        self.data = {"habits": [], "tasks": [], "goals": [], "minimums": {}, "days": {}, "state": {}}
-
-    def load(self, chat_id):
-        return copy.deepcopy(self.data)
-
-    def _day(self, k):
-        return self.data["days"].setdefault(k, {"done": [], "note": None})
-
-    def save_day_done(self, chat_id, k, done):
-        self._day(k)["done"] = list(done)
-
-    def save_note(self, chat_id, k, note):
-        self._day(k)["note"] = note
-
-    def set_state(self, chat_id, **fields):
-        self.data["state"].update(fields)
-
-    def add_task(self, chat_id, task):
-        self.data["tasks"].append(task)
-
-    def replace_plan(self, chat_id, plan):
-        for k in ("habits", "tasks", "goals", "minimums"):
-            self.data[k] = copy.deepcopy(plan[k])
-
-
-class FakeTelegram:
-    def __init__(self):
-        self.sent, self.edited, self.answered, self.documents = [], [], [], []
-        self.files = {}
-
-    def send_message(self, chat_id, text, reply_markup=None):
-        self.sent.append((chat_id, text, reply_markup))
-
-    def edit_message(self, chat_id, message_id, text, reply_markup=None):
-        self.edited.append((message_id, text, reply_markup))
-
-    def answer_callback(self, cq_id, text=None):
-        self.answered.append(cq_id)
-
-    def send_document(self, chat_id, filename, content, caption=None):
-        self.documents.append((filename, content))
-
-    def get_file(self, file_id):
-        return self.files[file_id]
-
-
 @pytest.fixture
-def env(monkeypatch):
-    monkeypatch.setenv("WEBHOOK_SECRET", SECRET)
-    monkeypatch.setenv("OWNER_CHAT_ID", str(OWNER))
-    fr, ft = FakeRepo(), FakeTelegram()
-    for name in ("load", "save_day_done", "save_note", "set_state", "add_task", "replace_plan"):
-        monkeypatch.setattr(repo, name, getattr(fr, name))
-    for name in ("send_message", "edit_message", "answer_callback", "send_document", "get_file"):
-        monkeypatch.setattr(telegram, name, getattr(ft, name))
-    monkeypatch.setattr(core, "today_kyiv", lambda now=None: TODAY)
-    return fr, ft
-
-
-def call(update, secret=SECRET):
-    return webhook_handler.lambda_handler(http_event("/webhook", secret=secret, body=json.dumps(update)), None)
-
-
-def http_event(path, method="POST", secret=SECRET, body=""):
-    """Minimal Lambda Function URL event (payload format 2.0)."""
-    return {
-        "rawPath": path,
-        "requestContext": {"http": {"method": method, "path": path}},
-        "headers": {"X-Telegram-Bot-Api-Secret-Token": secret},
-        "body": body,
-        "isBase64Encoded": False,
-    }
-
-
-def msg(text=None, chat=OWNER, **extra):
-    m = {"message_id": 1, "chat": {"id": chat}, "from": {"id": chat}, **extra}
-    if text is not None:
-        m["text"] = text
-    return {"update_id": 1, "message": m}
-
-
-def tap(data, chat=OWNER):
-    return {"update_id": 2, "callback_query": {
-        "id": "cb", "from": {"id": chat}, "data": data, "message": {"message_id": 77, "chat": {"id": chat}},
-    }}
+def env(make_env):
+    return make_env("planner")
 
 
 def do_import(fr, ft):
@@ -149,7 +53,7 @@ def test_error_returns_200_and_apology(env, monkeypatch):
     fr, ft = env
     monkeypatch.setattr(repo, "load", lambda chat_id: 1 / 0)
     assert call(msg("/today"))["statusCode"] == 200
-    assert ft.sent[-1][1] == views.ERROR
+    assert ft.sent[-1][1] == texts.ERROR
 
 
 def test_bad_body_is_200(env):
@@ -262,7 +166,8 @@ def test_export(env):
     call(msg("/export"))
     filename, content = ft.documents[-1]
     exported = json.loads(content)
-    assert filename.endswith(".json") and len(exported["tasks"]) == 2 and "days" in exported
+    assert filename.endswith(".json") and len(exported["planner"]["tasks"]) == 2 and "days" in exported["planner"]
+    assert "vocab" not in exported  # the module is off
 
 
 def test_other_views_do_not_crash(env):
@@ -270,7 +175,7 @@ def test_other_views_do_not_crash(env):
     do_import(fr, ft)
     for cmd in ("/yesterday", "/week", "/streak", "/goals", "/help", "/nonsense", "/today@PlanABot"):
         call(msg(cmd))
-    assert not any(t == views.ERROR for _, t, _ in ft.sent)
+    assert not any(t == texts.ERROR for _, t, _ in ft.sent)
 
 
 # ---------- note of the day + scheduler ----------
@@ -287,7 +192,7 @@ def test_evening_then_note(env):
     assert ft.sent[-1][1] == views.NOTE_SAVED
 
     call(msg("ще текст"))  # no longer awaiting a note
-    assert ft.sent[-1][1] == views.UNKNOWN
+    assert ft.sent[-1][1] == texts.UNKNOWN
 
 
 def test_evening_active_day_only_asks_note(env):

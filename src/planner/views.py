@@ -1,4 +1,4 @@
-"""Message texts (HTML parse mode) and inline keyboards.
+"""Planner module: message texts (HTML parse mode) and inline keyboards.
 
 Every function returns (text, reply_markup_or_None).
 """
@@ -6,29 +6,22 @@ Every function returns (text, reply_markup_or_None).
 from datetime import timedelta
 from html import escape
 
-import core
+from planner import core
 
 HELP = (
-    "Привіт! Я PlanA — трекер звичок, задач і цілей.\n\n"
+    "🗓 <b>План і звички</b>\n"
     "/today — план на сьогодні\n"
     "/yesterday — відмітити вчорашнє\n"
     "/week — підсумок тижня\n"
     "/streak — серія і карта активності\n"
     "/goals — цілі і прогрес\n"
     "/add &lt;дата&gt; &lt;назва&gt; — додати задачу (today, tomorrow або YYYY-MM-DD)\n"
-    "/import — завантажити plan.json\n"
-    "/export — бекап усіх даних"
+    "/import — завантажити plan.json"
 )
 
 NOTE_QUESTION = "📝 Що ти сьогодні зрозумів? Відповідай одним реченням."
 NOTE_SAVED = "Записав ✍️"
 IMPORT_WAITING = "Надішли plan.json документом. Звички, задачі, цілі й мінімуми буде замінено, історія днів лишиться."
-ERROR = "Щось пішло не так 😕 Спробуй ще раз."
-UNKNOWN = "Не розумію 🤔 /start — список команд."
-
-
-def start_view():
-    return HELP, None
 
 
 def _keyboard(state):

@@ -1,4 +1,4 @@
-"""Pure business logic: dates, streaks, overdue tasks, heatmap, goal progress.
+"""Planner module, pure logic: dates, streaks, overdue tasks, heatmap, goal progress.
 
 No AWS, no Telegram, no I/O here, so everything is easy to test.
 
@@ -11,10 +11,10 @@ Data shapes used across the project:
 """
 
 import re
-from datetime import date, datetime, timedelta
-from zoneinfo import ZoneInfo
+from datetime import date, timedelta
 
-KYIV = ZoneInfo("Europe/Kyiv")
+from dates import KYIV, key, parse_date, plural, today_kyiv  # noqa: F401  (re-exported)
+
 START_DATE = date(2026, 11, 23)
 ONE_DAY = timedelta(days=1)
 
@@ -31,20 +31,6 @@ ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
 
 
 # ---------- dates ----------
-
-def today_kyiv(now=None):
-    """Current date in Kyiv. `now` is an aware datetime (handy for tests)."""
-    now = now or datetime.now(KYIV)
-    return now.astimezone(KYIV).date()
-
-
-def key(d):
-    return d.isoformat()
-
-
-def parse_date(s):
-    return date.fromisoformat(s)
-
 
 def fmt_day(d):
     """'Пн 24.11'"""
@@ -414,8 +400,4 @@ def validate_plan(plan):
 
 def plural_days(n):
     """1 день, 2 дні, 5 днів."""
-    if n % 10 == 1 and n % 100 != 11:
-        return f"{n} день"
-    if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14:
-        return f"{n} дні"
-    return f"{n} днів"
+    return plural(n, "день", "дні", "днів")
